@@ -1,6 +1,74 @@
+import type { DynamicContext, DynamicSentinel } from "eve";
+import { emptySessionView } from "eve/events";
+import { defineDynamic, defineInstructions } from "eve/instructions";
+import type { DynamicInstructionsResult } from "eve/instructions";
 import { describe, expect, it, vi } from "vitest";
 
-import { describeCurrentTime, resolveCurrentTime } from "./current-time";
+import { currentTimeInstructions, describeCurrentTime } from "./current-time";
+
+const createJsonMemo = (): DynamicContext["memo"] => {
+  const stored = new Map<string, string>();
+  return async (key, fn) => {
+    if (Array.isArray(key) && key.includes(undefined)) {
+      throw new Error("Memo array keys cannot contain undefined.");
+    }
+    const cacheKey = JSON.stringify(key);
+    let serialized = stored.get(cacheKey);
+    if (serialized === undefined) {
+      const value = await fn({
+        abortSignal: new AbortController().signal,
+        idempotencyKey: `memo:${cacheKey}`,
+      });
+      if (value instanceof Date) {
+        throw new TypeError("Memo values must be plain JSON values.");
+      }
+      serialized = JSON.stringify(value);
+      stored.set(cacheKey, serialized);
+    }
+    return JSON.parse(serialized);
+  };
+};
+
+const dynamicContext = (
+  memo: DynamicContext["memo"],
+  turnId: string | null,
+  now: Date
+): DynamicContext => ({
+  channel: { kind: "channel:eve", metadata: {} },
+  getSandbox: () => {
+    throw new Error("This test does not provide a sandbox.");
+  },
+  memo,
+  messages: () => Promise.resolve([]),
+  model: { id: "test-model" },
+  now,
+  session: {
+    auth: { current: null, initiator: null },
+    id: "session-1",
+  },
+  turn: turnId === null ? null : { id: turnId, input: [], status: "running" },
+  view: emptySessionView(),
+});
+
+const probeFn = () => null;
+
+const evaluateDynamic = async (
+  sentinel: DynamicSentinel<DynamicInstructionsResult, DynamicContext>,
+  ctx: DynamicContext
+): Promise<DynamicInstructionsResult> => {
+  const probe = defineDynamic(probeFn);
+  const symbol = Object.getOwnPropertySymbols(probe).find(
+    (entry) => Object.getOwnPropertyDescriptor(probe, entry)?.value === probeFn
+  );
+  if (!symbol) {
+    throw new Error("Expected defineDynamic() to attach a resolver symbol.");
+  }
+  const descriptor = Object.getOwnPropertyDescriptor(sentinel, symbol);
+  if (!descriptor) {
+    throw new Error("Expected dynamic instructions to contain a resolver.");
+  }
+  return await descriptor.value(ctx);
+};
 
 describe(describeCurrentTime, () => {
   const now = new Date("2026-10-01T02:30:00.000Z");
@@ -18,82 +86,48 @@ describe(describeCurrentTime, () => {
   });
 });
 
-describe(resolveCurrentTime, () => {
-  type Context = Parameters<typeof resolveCurrentTime>[0];
-  type Memo = Context["memo"];
+describe(currentTimeInstructions, () => {
+  it("returns branded user instructions after JSON memo round-trips and pins the turn-start timestamp", async () => {
+    vi.stubEnv("ANALYST_TIMEZONE", "UTC");
+    const sentinel = currentTimeInstructions();
+    const memo = createJsonMemo();
+    const preTurn = await evaluateDynamic(
+      sentinel,
+      dynamicContext(memo, null, new Date("2026-10-01T02:25:00.000Z"))
+    );
+    const first = await evaluateDynamic(
+      sentinel,
+      dynamicContext(memo, "turn_0", new Date("2026-10-01T02:30:00.000Z"))
+    );
+    const sameTurn = await evaluateDynamic(
+      sentinel,
+      dynamicContext(memo, "turn_0", new Date("2026-10-01T02:35:00.000Z"))
+    );
+    const nextTurn = await evaluateDynamic(
+      sentinel,
+      dynamicContext(memo, "turn_1", new Date("2026-10-01T02:40:00.000Z"))
+    );
 
-  /* A memo that keeps one result per key, as eve does for the life of the key. */
-  const session = () => {
-    const saved = new Map<string, unknown>();
-    const keys: unknown[] = [];
-    const memo: Memo = async (key, fn) => {
-      keys.push(key);
-      const id = JSON.stringify(key);
-      if (!saved.has(id)) {
-        saved.set(
-          id,
-          await fn({
-            abortSignal: new AbortController().signal,
-            idempotencyKey: id,
-          })
-        );
-      }
-      // SAFETY: Each key stores the value its own callback returned, and this test uses one callback per key.
-      return saved.get(id) as Awaited<ReturnType<typeof fn>>;
-    };
-    const at = (turnId: string | null, now: string): Context => ({
-      memo,
-      now: new Date(now),
-      turn:
-        turnId === null ? null : { id: turnId, input: [], status: "running" },
-    });
-    return { at, keys };
-  };
-
-  it("adds the time as a user-role instruction in the reporting time zone", async () => {
-    vi.stubEnv("ANALYST_TIMEZONE", "America/Los_Angeles");
-    const { at } = session();
-    await expect(
-      resolveCurrentTime(at("turn-1", "2026-10-01T02:30:00.000Z"))
-    ).resolves.toMatchObject({
+    const expectedFirst = defineInstructions({
       content:
-        "Current date and time: 2026-10-01T02:30:00.000Z (UTC). Reporting time zone: America/Los_Angeles; local time there: 2026-09-30 19:30 (Wednesday).",
+        "Current date and time: 2026-10-01T02:30:00.000Z (UTC). Reporting time zone: UTC; local time there: 2026-10-01 02:30 (Thursday).",
       role: "user",
     });
-  });
-
-  it("keeps one line for every model call in a turn, so history gains it once", async () => {
-    const { at, keys } = session();
-    const first = await resolveCurrentTime(
-      at("turn-1", "2026-10-01T02:30:00Z")
+    expect(preTurn).toEqual(
+      defineInstructions({
+        content:
+          "Current date and time: 2026-10-01T02:25:00.000Z (UTC). Reporting time zone: UTC; local time there: 2026-10-01 02:25 (Thursday).",
+        role: "user",
+      })
     );
-    // eve runs the function again before each later model call, when its clock has moved on.
-    const later = await resolveCurrentTime(
-      at("turn-1", "2026-10-01T02:31:45Z")
+    expect(first).toEqual(expectedFirst);
+    expect(sameTurn).toEqual(expectedFirst);
+    expect(nextTurn).toEqual(
+      defineInstructions({
+        content:
+          "Current date and time: 2026-10-01T02:40:00.000Z (UTC). Reporting time zone: UTC; local time there: 2026-10-01 02:40 (Thursday).",
+        role: "user",
+      })
     );
-    expect(later).toStrictEqual(first);
-    expect(keys).toStrictEqual([
-      ["current-time", "turn-1"],
-      ["current-time", "turn-1"],
-    ]);
-  });
-
-  it("gives the next turn a new line", async () => {
-    const { at } = session();
-    const first = await resolveCurrentTime(
-      at("turn-1", "2026-10-01T02:30:00Z")
-    );
-    const next = await resolveCurrentTime(at("turn-2", "2026-10-01T09:00:00Z"));
-    expect(next.content).not.toBe(first.content);
-    expect(next.content).toContain("2026-10-01T09:00:00.000Z");
-  });
-
-  it("falls back to UTC for a time zone Postgres wouldn't know", async () => {
-    vi.stubEnv("ANALYST_TIMEZONE", "Mars/Olympus_Mons");
-    const { at } = session();
-    const { content } = await resolveCurrentTime(
-      at(null, "2026-10-01T02:30:00Z")
-    );
-    expect(content).toContain("Reporting time zone: UTC;");
   });
 });

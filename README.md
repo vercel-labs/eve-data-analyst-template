@@ -62,7 +62,7 @@ In this example, the person `U0456EFGH` queries as `analyst_exec` wherever they 
 
 ## Local development
 
-Use Node.js 24 and pnpm, and install the [Vercel CLI](https://vercel.com/docs/cli). Then clone your repository.
+Use Node.js 26 and pnpm, and install the [Vercel CLI](https://vercel.com/docs/cli). Then clone your repository.
 
 1. Link the project and pull its development environment variables into `.env.local`:
 
@@ -111,6 +111,6 @@ pnpm build
 | Answer format, persona, and response style | [agent/instructions.md](agent/instructions.md) |
 | Schemas, time zone, roles, and limits | Environment variables listed in [.env.example](.env.example) |
 | What memory saves | `description` in [agent/memory/](agent/memory/) |
-| Model and session limits | [agent/agent.ts](agent/agent.ts) and [agent/lib/session-usage.ts](agent/lib/session-usage.ts) |
+| Model and session limits | [agent/agent.ts](agent/agent.ts) |
 
 For more, including team roles, approval thresholds, and connecting Stripe or PostHog, see [CUSTOMIZATION.md](CUSTOMIZATION.md).

@@ -1,3 +1,4 @@
+import type { ChannelEventContext } from "eve/channels";
 /**
  * Typed Slack fixtures for unit tests, built against eve's public Slack types
  * so fixture drift after an eve upgrade fails typecheck instead of passing
@@ -17,12 +18,11 @@ import type {
   SlackThread,
 } from "eve/channels/slack";
 import { emptySessionView } from "eve/events";
-import type { SessionView } from "eve/events";
 import { vi } from "vitest";
 
+import type { SlackInputRequest } from "../integrations/slack/input-requests";
+import { eventView } from "./events";
 import { sessionContext } from "./session";
-
-type SessionOptions = Parameters<typeof sessionContext>[0];
 
 const unsupported = (name: string) => (): never => {
   throw new Error(`This test does not provide ${name}.`);
@@ -129,20 +129,25 @@ interface InboundContextOptions {
  * @param options - Mention/subscription state and optional Slack API or thread overrides.
  * @returns Routing context whose session mutation methods fail when unexpectedly called.
  */
+const activeTurnOperations = {
+  activeTurn: unsupported("active turn inspection"),
+};
+
 export const inboundContext = ({
   mentioned = false,
   slack,
   subscribed = false,
   thread,
 }: InboundContextOptions = {}): SlackInboundMessageContext => ({
+  ...activeTurnOperations,
   cancel: unsupported("session cancellation"),
   clear: unsupported("session clearing"),
   compact: unsupported("session compaction"),
-  end: unsupported("session ending"),
+  end: unsupported("session end"),
   isBotMentioned: vi.fn(() => mentioned),
   isDMOrPrivateChannel: vi.fn(() => Promise.resolve(false)),
   isSubscribed: vi.fn(async () => await subscribed),
-  openCodeChannel: unsupported("code channels"),
+  openCodeChannel: unsupported("opening a code channel"),
   resolveSession: unsupported("session resolution"),
   respond: unsupported("input responses"),
   send: unsupported("session sends"),
@@ -157,12 +162,12 @@ interface EventContextOptions {
 }
 
 /**
- * Builds the hydrated Slack channel context that renderers read as `ctx.channel`.
+ * Builds the hydrated channel context supplied to Slack event renderers.
  *
  * @param options - Slack API, channel-state, and thread overrides for the renderer test.
  * @returns A channel fixture with stable workspace/thread coordinates and observable thread methods.
  */
-const slackEventContext = ({
+export const slackEventContext = ({
   slack,
   state,
   thread,
@@ -172,42 +177,94 @@ const slackEventContext = ({
   thread: slackThread(thread),
 });
 
-type RendererContext = Parameters<
-  NonNullable<SlackRendererEvents["content.completed"]>
->[1];
-
 /**
- * Builds the context eve passes to a Slack renderer's event handler.
- *
- * @param options - Channel overrides, session principals, and the session view; the view defaults to an empty session.
- * @returns Session context whose `channel` is the Slack fixture from {@link slackEventContext}.
+ * Leaves a handler's `ctx.waitUntil` work running, so an unexpected rejection still fails the
+ * test. Spread instead of written inline so the fixture type-checks against eve versions both
+ * before and after `waitUntil` joined the event context.
  */
-export const rendererContext = ({
-  view,
-  ...options
-}: EventContextOptions &
-  SessionOptions & { view?: SessionView } = {}): RendererContext => ({
-  ...sessionContext(options),
-  channel: slackEventContext(options),
-  waitUntil: (task) => {
+const backgroundWork = {
+  waitUntil: (task: Promise<unknown>) => {
     void task;
   },
-  position: { index: 0, line: 0 },
-  view: view ?? emptySessionView(),
-});
-
-type ContentCompleted = NonNullable<SlackRendererEvents["content.completed"]>;
-
-type ContentCompletedData = Parameters<ContentCompleted>[0]["data"];
+};
 
 /**
- * Exercises a content-completed renderer while observing final reply delegation.
+ * Hydrates the public event context around a Slack transport fixture.
+ * @param channel - Slack transport and state to expose.
+ * @returns The public renderer context.
+ */
+export const channelEventContext = (
+  channel = slackEventContext()
+): ChannelEventContext<SlackEventContext> => ({
+  ...sessionContext(),
+  ...backgroundWork,
+  channel,
+  position: { index: 0, line: 0 },
+  view: emptySessionView(),
+});
+
+/**
+ * Drives a renderer against folded facts and an observable native renderer.
+ * @param request - Interaction and associated call to render.
+ * @param channel - Slack delivery capabilities.
+ * @returns A renderer driver and delivery observers.
+ */
+export const interactionOpenedHarness = (
+  request: SlackInputRequest,
+  channel = slackEventContext()
+) => {
+  const event = {
+    data: {
+      interactionId: request.interactionId,
+      request: request.request,
+      subject: { callId: request.call?.callId ?? "call-1" },
+    },
+    type: "interaction.opened" as const,
+  };
+  const view = eventView([
+    {
+      data: {
+        cause: { deliveryId: "delivery-1" },
+        follows: null,
+        turnId: request.turnId,
+      },
+      type: "turn.started",
+    },
+    {
+      data: {
+        callId: request.call?.callId ?? "call-1",
+        capability: { kind: "tool", name: request.call?.name ?? "test" },
+        input: request.call?.input,
+        owner: { turnId: request.turnId },
+      },
+      type: "call.requested",
+    },
+    event,
+  ]);
+  const next = vi.fn<SlackRenderNext<"interaction.opened">>(() =>
+    Promise.resolve()
+  );
+  const ctx = { ...channelEventContext(channel), view };
+  return {
+    channel,
+    next,
+    run: (handler: NonNullable<SlackRendererEvents["interaction.opened"]>) =>
+      handler(event, ctx, next),
+  };
+};
+
+type MessageCompleted = NonNullable<SlackRendererEvents["content.completed"]>;
+
+type MessageCompletedEvent = Parameters<MessageCompleted>[0];
+
+/**
+ * Exercises a message-completed renderer while observing final reply delegation.
  *
  * @param handler - Renderer whose posting or suppression behavior is under test.
- * @returns The renderer context, completion driver, post spy, and next-renderer spy.
- * @remarks `complete()` sends a final text reply scoped to turn-1 unless overridden; a null turn ID omits the scope. The harness observes whether the chain continues without duplicating eve's own rendering.
+ * @returns The channel, completion driver, post spy, and next-renderer spy.
+ * @remarks The harness observes whether the chain continues without duplicating eve's own rendering.
  */
-export const contentCompletedHarness = (handler: ContentCompleted) => {
+export const messageCompletedHarness = (handler: MessageCompleted) => {
   const post = vi.fn<SlackThread["post"]>(
     async () =>
       await {
@@ -215,14 +272,11 @@ export const contentCompletedHarness = (handler: ContentCompleted) => {
         raw: { ok: true },
       }
   );
-  const ctx = rendererContext({ thread: { post } });
+  const channel = slackEventContext({ thread: { post } });
   const next = vi.fn<SlackRenderNext<"content.completed">>(() =>
     Promise.resolve()
   );
-  const complete = (
-    overrides: Partial<ContentCompletedData> = {},
-    turnId: string | null = "turn-1"
-  ) =>
+  const complete = (overrides: Partial<MessageCompletedEvent> = {}) =>
     handler(
       {
         data: {
@@ -230,13 +284,13 @@ export const contentCompletedHarness = (handler: ContentCompleted) => {
           partId: "part-1",
           phase: "reply",
           value: "Here is the result.",
-          ...overrides,
         },
-        ...(turnId !== null && { scope: { turnId } }),
+        scope: { turnId: "turn-1" },
         type: "content.completed",
+        ...overrides,
       },
-      ctx,
+      channelEventContext(channel),
       next
     );
-  return { complete, ctx, next, post };
+  return { channel, complete, next, post };
 };
