@@ -43,13 +43,13 @@ export const hookContext = (
     end: () => {
       throw new Error("Unexpected session end.");
     },
-    memo: (
+    memo: <T>(
       _key: string,
       fn: (attempt: {
         abortSignal: AbortSignal;
         idempotencyKey: string;
-      }) => unknown
-    ) =>
+      }) => Promise<T> | T
+    ): Promise<T> =>
       Promise.resolve(
         fn({
           abortSignal: new AbortController().signal,
@@ -66,5 +66,6 @@ export const hookContext = (
     view: emptySessionView(),
     ...overrides,
   };
+  // SAFETY: Test stub supplies the HookContext<"turn.started"> fields accessed by unit tests.
   return context as HookContext<"turn.started">;
 };
