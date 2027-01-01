@@ -10,7 +10,10 @@ export default defineConfig({
   ignorePatterns: core.ignorePatterns,
   jsPlugins: jsPlugins.jsPlugins,
   overrides: [
-    { files: ["agent/tools/*.ts"], rules: { "unicorn/filename-case": "off" } },
+    {
+      files: ["agent/tools/*.ts", "tests/e2e/app/agent/tools/*.ts"],
+      rules: { "unicorn/filename-case": "off" },
+    },
     // Setup scripts run statements in order inside one transaction or connection.
     { files: ["scripts/**/*.ts"], rules: { "no-await-in-loop": "off" } },
   ],

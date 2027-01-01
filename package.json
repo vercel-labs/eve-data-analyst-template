@@ -36,6 +36,8 @@
     "zod": "4.6.7"
   },
   "devDependencies": {
+    "@electric-sql/pglite": "0.5.16",
+    "@electric-sql/pglite-socket": "0.2.19",
     "@types/node": "26.x",
     "@types/pg": "^8.23.1",
     "eslint-plugin-jsdoc": "^65.2.1",
@@ -51,5 +53,10 @@
   "engines": {
     "node": "26.x"
   },
-  "packageManager": "pnpm@12.29.0"
+  "packageManager": "pnpm@12.29.0",
+  "knip": {
+    "entry": [
+      "tests/e2e/app/agent/**/*.ts"
+    ]
+  }
 }

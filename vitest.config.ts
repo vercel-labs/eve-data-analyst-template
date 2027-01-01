@@ -7,6 +7,7 @@ export default defineConfig({
       "agent/**/*.test.ts",
       "evals/**/*.test.ts",
       "scripts/**/*.test.ts",
+      "tests/**/*.test.ts",
     ],
     mockReset: true,
     restoreMocks: true,
