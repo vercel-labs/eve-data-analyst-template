@@ -31,7 +31,7 @@ export default defineEval<typeof config>({
     );
     t.judge(
       `The reply presents the figure as MRR for ${monthName(truth.lastMonthStart)}.`,
-      { on: turn.reply ?? "" }
+      { on: turn.reply }
     ).atLeast(0.6);
   },
 });

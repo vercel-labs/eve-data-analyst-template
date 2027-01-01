@@ -1,18 +1,34 @@
 import { defineAgent } from "eve";
 import { mockModel } from "eve/evals";
 
-import { exceedsSessionUsage } from "../../../../agent/lib/session-usage";
-import { respondFromScript } from "./lib/scripted-model";
+const queries = {
+  cheap: "SELECT current_user::text, count(*)::int FROM plans",
+  expensive:
+    "SELECT current_user::text, count(*)::int FROM generate_series(1, 1000)",
+  forbidden: "SELECT set_config('role', 'analyst_finance', true)",
+  payroll: "SELECT salary_cents FROM finance.payroll",
+};
 
-/**
- * The production agent's configuration with a scripted model in place of the real one.
- *
- * @remarks Keeps every other production setting, which a test compares against `agent/agent.ts`. Each test steers the model through a script in its message, so one server serves every test.
- */
+// One tool call per turn. Only the model and inbound identity are scripted.
 export default defineAgent({
-  // pg has optional native bindings (pg-native), so keep it out of the bundle.
   build: { externalDependencies: ["pg"] },
-  limits: { sessionUsage: exceedsSessionUsage },
-  model: mockModel(respondFromScript),
-  reasoning: "medium",
+  model: mockModel(({ lastUserMessage, messages, toolResults }) => {
+    const lastUser = messages.findLastIndex(({ role }) => role === "user");
+    if (messages.slice(lastUser + 1).some(({ role }) => role === "assistant")) {
+      return JSON.stringify(toolResults.at(-1));
+    }
+    if (lastUserMessage === "schema") {
+      return { toolCalls: [{ input: {}, name: "describe_schema" }] };
+    }
+    const sql = Object.entries(queries).find(
+      ([name]) => name === lastUserMessage
+    )?.[1];
+    return sql
+      ? {
+          toolCalls: [
+            { input: { purpose: lastUserMessage, sql }, name: "run_sql" },
+          ],
+        }
+      : "Hello";
+  }),
 });

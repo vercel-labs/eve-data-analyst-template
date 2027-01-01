@@ -227,7 +227,7 @@ const respond = (
   );
 
 describe(respondToRunSqlApproval, () => {
-  it.each(["approve", "deny"] as const)(
+  it.each(["approve", "cancel"] as const)(
     "lets the asker %s",
     async (decision) => {
       await expect(respond({ decision })).resolves.toStrictEqual({

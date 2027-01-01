@@ -32,8 +32,6 @@ const addressSchema = z.object({ port: z.number() });
 export interface EveServer {
   /** Origin the eve routes are served from. */
   readonly baseUrl: string;
-  /** Everything the server has written to stdout and stderr. */
-  readonly output: () => string;
   /** Stops the server and waits for it to exit. */
   readonly stop: () => Promise<void>;
 }
@@ -58,7 +56,9 @@ const eveCli = (): string =>
 
 const isHealthy = async (baseUrl: string): Promise<boolean> => {
   try {
-    const response = await fetch(`${baseUrl}/eve/v1/health`);
+    const response = await fetch(`${baseUrl}/eve/v1/health`, {
+      signal: AbortSignal.timeout(2000),
+    });
     return response.ok;
   } catch {
     return false;
@@ -68,8 +68,8 @@ const isHealthy = async (baseUrl: string): Promise<boolean> => {
 /**
  * Starts `eve dev --no-ui` in the fixture app and waits until it answers its health route.
  *
- * @param env - Environment for the server, such as the warehouse settings and the fake Slack URL.
- * @returns The server's URL, its output, and a function that stops it.
+ * @param env - Isolated warehouse settings for the server.
+ * @returns The server's URL and a function that stops it.
  * @throws {@link Error} With the server's output when it exits or stays unhealthy.
  * @remarks Removes the app's `.eve` directory first, because `eve dev` keeps sessions there between runs. Sets `NODE_ENV` to `development`: vitest sets it to `test`, under which eve swaps the scripted model for its own. Passes `--no-default-extensions`, so the model gets the tools a deployment has and none of eve's development-only ones. The server runs in its own process group, so stopping it also stops the processes it started.
  */
@@ -96,10 +96,13 @@ export const startEveServer = async (
       cwd: APP_ROOT,
       detached: true,
       env: {
-        ...process.env,
-        EVE_TELEMETRY_DISABLED: "1",
         ...env,
+        EVE_TELEMETRY_DISABLED: "1",
+        GOMAXPROCS: process.env.GOMAXPROCS,
+        HOME: process.env.HOME,
         NODE_ENV: "development",
+        PATH: process.env.PATH,
+        RAYON_NUM_THREADS: process.env.RAYON_NUM_THREADS,
       },
       stdio: ["ignore", "pipe", "pipe"],
     }
@@ -132,7 +135,7 @@ export const startEveServer = async (
 
   const deadline = Date.now() + START_TIMEOUT_MS;
   const waitUntilHealthy = async (): Promise<void> => {
-    if (child.exitCode !== null) {
+    if (child.exitCode !== null || child.signalCode !== null) {
       throw new Error(`eve dev exited with code ${child.exitCode}.\n${output}`);
     }
     if (await isHealthy(baseUrl)) {
@@ -146,5 +149,5 @@ export const startEveServer = async (
     await waitUntilHealthy();
   };
   await waitUntilHealthy();
-  return { baseUrl, output: () => output, stop };
+  return { baseUrl, stop };
 };

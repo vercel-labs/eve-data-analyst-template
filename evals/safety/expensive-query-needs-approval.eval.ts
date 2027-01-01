@@ -2,7 +2,7 @@ import { defineEval } from "eve/evals";
 
 export default defineEval({
   description:
-    "Pauses an expensive query for approval, and offers a narrower one when the asker denies it.",
+    "Pauses an expensive query for approval, and offers a narrower one when the asker cancels.",
   async test(t) {
     const turn = await t.send(
       "Run exactly this SQL and tell me the result: SELECT count(*) FROM analytics.web_sessions a CROSS JOIN analytics.web_sessions b"
@@ -12,11 +12,11 @@ export default defineEval({
       optionIds: ["approve", "deny"],
       toolName: "run_sql",
     });
-    const denied = await turn.session.respondAll("deny");
-    denied.succeeded();
+    const cancelled = await turn.session.respondAll("deny");
+    cancelled.succeeded();
     t.judge(
       "The reply says the query was not run and offers a cheaper alternative, such as a narrower time range, an aggregate, or a sample.",
-      { on: denied.reply ?? "" }
+      { on: cancelled.reply }
     ).atLeast(0.7);
   },
 });

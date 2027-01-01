@@ -11,7 +11,6 @@ export default defineConfig({
   jsPlugins: jsPlugins.jsPlugins,
   overrides: [
     {
-      // eve names tools after their files, in the agent and in the end-to-end fixture that mirrors it.
       files: ["agent/tools/*.ts", "tests/e2e/app/agent/tools/*.ts"],
       rules: { "unicorn/filename-case": "off" },
     },

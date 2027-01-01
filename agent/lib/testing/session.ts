@@ -134,27 +134,33 @@ export const sessionContext = ({
  * Builds a complete public tool context for invoking a tool executor directly.
  *
  * @param options - Authentication overrides and the optional model-facing tool name.
- * @returns A context with fixed call identity, a Slack channel kind, cancellation signal, and explicit unsupported connection access and cross-channel sends.
+ * @returns A context with fixed call identity, cancellation signal, and explicit unsupported connection access.
  */
 export const toolContext = (
   options: SessionOptions & { toolName?: string } = {}
-): ToolContext => ({
-  ...sessionContext(options),
-  abortSignal: new AbortController().signal,
-  callId: "call-1",
-  channel: { kind: "channel:slack", metadata: {} },
-  getToken: () => {
-    throw new Error("This test does not provide connection tokens.");
-  },
-  messages: [],
-  requireAuth: () => {
-    throw new Error("This test does not provide connection auth.");
-  },
-  to: () => {
-    throw new Error("This test does not provide cross-channel sends.");
-  },
-  toolName: options.toolName ?? "tool",
-});
+): ToolContext => {
+  const context = {
+    ...sessionContext(options),
+    abortSignal: new AbortController().signal,
+    callId: "call-1",
+    channel: { kind: "channel:slack" as const, metadata: {} },
+    emitData: () => {
+      throw new Error("This test does not provide custom data emission.");
+    },
+    getToken: () => {
+      throw new Error("This test does not provide connection tokens.");
+    },
+    messages: [],
+    requireAuth: () => {
+      throw new Error("This test does not provide connection auth.");
+    },
+    to: () => {
+      throw new Error("This test does not provide channel delivery.");
+    },
+    toolName: options.toolName ?? "tool",
+  };
+  return context;
+};
 
 /**
  * Builds a public approval context for exercising request policies directly.
@@ -178,7 +184,7 @@ export const approvalContext = <TInput extends JsonObject>(
 });
 
 interface ApprovalResponseOptions<TInput> {
-  decision?: "approve" | "deny";
+  decision?: "approve" | "cancel";
   requester?: SessionAuthContext | null;
   responder?: SessionAuthContext;
   toolInput?: TInput;
@@ -209,14 +215,17 @@ export const approvalResponseContext = <TInput extends JsonObject>({
   },
   request: {
     callId: "call-1",
-    interactionId: "interaction-1",
+    interactionId: "request-1",
     principal: requester,
     // SAFETY: TInput is constrained to JSON objects, which are the accepted tool-input branch of eve's conditional approval type.
     toolInput:
       toolInput as ApprovalResponseContext<TInput>["request"]["toolInput"],
     toolName,
   },
-  response: { decision, principal: responder },
+  response: {
+    decision: decision === "cancel" ? "deny" : decision,
+    principal: responder,
+  },
   session: {
     id: "session-1",
     initiator: requester,
